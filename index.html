@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Wisent — Raw Coordinates</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial; margin: 20px; background:#f7f7fb; color:#111; }
+    h1 { font-size:18px; margin:0 0 8px 0; }
+    p { margin:6px 0 14px 0; color:#333; }
+    textarea { width:100%; height:320px; padding:10px; font-family: monospace; font-size:13px; box-sizing:border-box; border-radius:6px; border:1px solid #d0d4db; background:#fff; }
+    .row { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+    button { padding:8px 12px; border-radius:6px; border:1px solid #ccd0da; background:#fff; cursor:pointer; }
+    button:active { transform: translateY(1px); }
+    .small { font-size:12px; color:#666; }
+    .inline { display:inline-flex; gap:8px; align-items:center; }
+  </style>
+</head>
+<body>
+  <h1>Wisent — Raw Coordinates (lat,lon)</h1>
+  <p class="small">Data source: <code>https://geodb.bramlinssen.nl/api/positions?token=GRUgUztI4DA7ugxR&amp;hours=12</code><br>
+     Output format: <strong>latitude,longitude</strong> — ready to paste into Google Maps search box (one coordinate per line).</p>
+
+  <label class="inline small">Hours param:
+    <select id="hours" style="margin-left:8px;">
+      <option value="1">1</option>
+      <option value="3">3</option>
+      <option value="6">6</option>
+      <option value="12" selected>12</option>
+      <option value="24">24</option>
+    </select>
+  </label>
+
+  <div style="margin-top:10px;">
+    <button id="refresh">Fetch coordinates</button>
+    <button id="copy">Copy (lat,lon per line)</button>
+    <button id="copy-commas">Copy (comma separated)</button>
+    <button id="open-route">Open in Google Maps (route)</button>
+    <button id="download">Download .csv</button>
+  </div>
+
+  <textarea id="out" placeholder="Coordinates will appear here..." readonly></textarea>
+
+  <p class="small">Notes: Google Maps accepts single coordinates like <code>52.3952279,4.5674654</code>.
+  For a Directions route through all points the app opens a URL like:
+  <code>https://www.google.com/maps/dir/lat1,lon1/lat2,lon2/...</code></p>
+
+<script>
+const API_BASE = "https://geodb.bramlinssen.nl/api/positions";
+const TOKEN = "GRUgUztI4DA7ugxR";
+
+const outEl = document.getElementById('out');
+const refreshBtn = document.getElementById('refresh');
+const copyBtn = document.getElementById('copy');
+const copyCommasBtn = document.getElementById('copy-commas');
+const openRouteBtn = document.getElementById('open-route');
+const downloadBtn = document.getElementById('download');
+const hoursSelect = document.getElementById('hours');
+
+async function fetchAndRender() {
+  outEl.value = "Fetching…";
+  const hours = hoursSelect.value;
+  const url = `${API_BASE}?token=${encodeURIComponent(TOKEN)}&hours=${encodeURIComponent(hours)}`;
+  try {
+    const r = await fetch(url, {cache: "no-store"});
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const geojson = await r.json();
+    if (!geojson.features || !geojson.features.length) {
+      outEl.value = "No points returned.";
+      return;
+    }
+
+    // Convert each feature [lng,lat] -> "lat,lon" (Google Maps format)
+    const lines = geojson.features.map(f => {
+      const coords = f.geometry && f.geometry.coordinates;
+      if (!coords || coords.length < 2) return null;
+      const lng = Number(coords[0]);
+      const lat = Number(coords[1]);
+      // Keep full precision
+      const iso = (f.properties && f.properties.datetime) ? f.properties.datetime : "";
+      const id = (f.properties && typeof f.properties.id !== 'undefined') ? f.properties.id : "";
+      // Format: lat,lon  [id datetime]
+      return `${lat},${lng}${id !== "" || iso ? "    [" + id + (iso ? " " + iso : "") + "]" : ""}`;
+    }).filter(Boolean);
+
+    outEl.value = lines.join("\n");
+    // Save the raw lines (lat,lon without brackets) on the textarea.dataset for other buttons
+    outEl.dataset.linesSimple = geojson.features.map(f => {
+      const c = f.geometry.coordinates;
+      return `${Number(c[1])},${Number(c[0])}`;
+    }).join("\n");
+
+    outEl.dataset.linesComma = geojson.features.map(f => {
+      const c = f.geometry.coordinates;
+      return `${Number(c[1])},${Number(c[0])}`;
+    }).join(",");
+
+    // For route building we want lat,lon pairs separated by '/'
+    outEl.dataset.route = geojson.features.map(f => {
+      const c = f.geometry.coordinates;
+      return `${Number(c[1])},${Number(c[0])}`;
+    }).join("/");
+
+  } catch (err) {
+    outEl.value = "Error fetching data: " + err.message;
+    outEl.dataset.linesSimple = "";
+    outEl.dataset.linesComma = "";
+    outEl.dataset.route = "";
+  }
+}
+
+refreshBtn.addEventListener('click', fetchAndRender);
+
+copyBtn.addEventListener('click', async () => {
+  const txt = outEl.dataset.linesSimple || outEl.value;
+  try {
+    await navigator.clipboard.writeText(txt);
+    alert("Copied coordinates (one per line).");
+  } catch (e) {
+    // fallback
+    outEl.select();
+    document.execCommand('copy');
+    alert("Copied (via fallback). Paste into Google Maps.");
+  }
+});
+
+copyCommasBtn.addEventListener('click', async () => {
+  const txt = outEl.dataset.linesComma || outEl.value.replace(/\s*\[.*\]$/gm, "");
+  try {
+    await navigator.clipboard.writeText(txt);
+    alert("Copied comma-separated coordinates.");
+  } catch (e) {
+    outEl.select();
+    document.execCommand('copy');
+    alert("Copied (via fallback).");
+  }
+});
+
+openRouteBtn.addEventListener('click', () => {
+  const route = outEl.dataset.route;
+  if (!route) { alert("No coordinates available. Fetch first."); return; }
+  // Construct Google Maps Directions URL. If many waypoints, Maps will handle it.
+  const url = "https://www.google.com/maps/dir/" + route;
+  window.open(url, "_blank");
+});
+
+downloadBtn.addEventListener('click', () => {
+  const lines = outEl.dataset.linesSimple || "";
+  if (!lines) { alert("No coordinates to download. Fetch first."); return; }
+  // Create CSV with header lat,lon,id,datetime when available
+  const rows = outEl.value.split("\n").map(line => {
+    // Attempt to parse bracketed id/datetime from the rendered textarea line
+    const match = line.match(/^([0-9+-.]+,[0-9+-.]+)\s*(?:\s*\[(.*?)\])?$/);
+    if (match) {
+      const latlon = match[1];
+      const meta = match[2] || "";
+      const parts = meta.split(" ");
+      const id = parts[0] || "";
+      const datetime = parts.slice(1).join(" ") || "";
+      const [lat,lon] = latlon.split(",");
+      return [lat,lon,id,datetime].map(v => `"${v}"`).join(",");
+    } else {
+      return `"${line.replace(/"/g,'""')}","",,""`;
+    }
+  });
+  const csv = ['"lat","lon","id","datetime"', ...rows].join("\n");
+  const blob = new Blob([csv], {type: "text/csv;charset=utf-8;"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `wisent_coords_${new Date().toISOString().slice(0,19)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+});
+
+// Auto-fetch on load
+fetchAndRender();
+</script>
+</body>
+</html>
